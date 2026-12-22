@@ -63,10 +63,24 @@ impl Default for Options {
     }
 }
 
+/// A child pipeline aggregates calls in execution order. Each entry points
+/// to the enclosing stage's input, including calls that emitted nothing.
 #[derive(Debug, Serialize)]
+pub struct Nested {
+    pub stage: usize,
+    pub kind: &'static str,
+    pub entries: Vec<Link>,
+    pub samples: Vec<Value>,
+    pub trace: Trace,
+}
+
+#[derive(Debug, Default, Serialize)]
 pub struct Trace {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub nested: Vec<Nested>,
     pub stages: Vec<Stage>,
     pub events: Vec<TraceEvent>,
+    /// Only the root owns full output. Nested emissions use sampled events.
     pub output: Vec<Value>,
     pub diagnostics: Vec<Diagnostic>,
 }

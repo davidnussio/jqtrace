@@ -72,3 +72,16 @@ assert.equal(sample(grouped, 1, 0).length, 2);
 console.log(
   "Web replay, nested orders, duplicates, dropped inputs, fan-out and Unicode edits passed",
 );
+
+import { entryValue } from "../web/model.mjs";
+const drill = trace(summary, orders, { nested: true });
+assert.deepEqual(drill.output, grouped.output);
+const paidFilter = drill.nested[0];
+assert.equal(paidFilter.stage, 1);
+assert.equal(entryValue(paidFilter, 1).id, "B202");
+assert.equal(records(paidFilter.trace.stages[0])[1].output, null);
+assert.equal(sample(paidFilter.trace, 0, 1).id, "C303");
+const omitted = trace("map(.)", [null, 1], { nested: true, samples: 1 }).nested[0];
+assert.equal(entryValue(omitted, 0), null);
+assert.equal(entryValue(omitted, 1), undefined);
+assert.equal(sample(omitted.trace, 0, 1), undefined);

@@ -589,3 +589,29 @@ footer {
 .compact .stage .lineage {
   color: var(--mint);
 }
+#scope:not(:empty),
+#enter:not(:empty) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 10px 16px;
+  font-size: 12px;
+  color: var(--muted);
+  background: #111820;
+}
+#enter:not(:empty) {
+  border-top: 1px solid var(--edge);
+}
+#enter button,
+#scope button {
+  font-size: 12px;
+  padding: 6px 10px;
+  color: var(--mint);
+  border-color: #326054;
+  background: #142e2b;
+}
+#enter button:hover,
+#scope button:hover {
+  background: #1f433b;
+}

@@ -98,3 +98,13 @@ fn inspect_without_changing_stdout() {
         assert!(!out.status.success() && out.stdout.is_empty());
     }
 }
+
+#[test]
+fn nested_counts_do_not_pollute_stdout() {
+    let out = cli(&["--nested", "map(select(.) | tostring)"], "[false,true]");
+    assert!(out.status.success());
+    assert_eq!(out.stdout, b"[\"true\"]\n");
+    assert!(String::from_utf8(out.stderr)
+        .unwrap()
+        .contains("1.1  2 → 1  select(.)"));
+}

@@ -45,6 +45,9 @@ struct Args {
     /// Explain empty streams and suggest evidence-based edits.
     #[arg(long)]
     explain: bool,
+    /// Enter supported nested filters during the same execution.
+    #[arg(long)]
+    nested: bool,
 }
 
 fn execute(args: &Args) -> Result<Trace, String> {
@@ -53,7 +56,12 @@ fn execute(args: &Args) -> Result<Trace, String> {
     {
         return Err("--explain, --step and --lineage require text format".into());
     }
-    let plan = Plan::compile(&args.filter).map_err(|e| e.to_string())?;
+    let compile = if args.nested {
+        Plan::compile_nested
+    } else {
+        Plan::compile
+    };
+    let plan = compile(&args.filter).map_err(|e| e.to_string())?;
     let input = match args.file.as_deref() {
         Some(path) if path != std::path::Path::new("-") => {
             let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -76,6 +84,32 @@ fn execute(args: &Args) -> Result<Trace, String> {
         },
     )
     .map_err(|e| e.to_string())
+}
+
+fn render_children(
+    log: &mut impl Write,
+    trace: &Trace,
+    stage: usize,
+    prefix: &str,
+    explain: bool,
+) -> io::Result<()> {
+    for child in trace.nested.iter().filter(|n| n.stage == stage) {
+        for sub in &child.trace.stages {
+            let id = format!("{prefix}.{}", sub.id + 1);
+            writeln!(
+                log,
+                "    {id}  {} → {}  {}",
+                sub.inputs, sub.outputs, sub.expression
+            )?;
+            if explain {
+                for d in child.trace.diagnostics.iter().filter(|d| d.stage == sub.id) {
+                    writeln!(log, "        {}  {}", d.code, d.message)?;
+                }
+            }
+            render_children(log, &child.trace, sub.id, &id, explain)?;
+        }
+    }
+    Ok(())
 }
 
 fn render(args: &Args, trace: &Trace) -> io::Result<()> {
@@ -118,6 +152,13 @@ fn render(args: &Args, trace: &Trace) -> io::Result<()> {
                     stage.inputs,
                     stage.outputs,
                     stage.expression
+                )?;
+                render_children(
+                    &mut log,
+                    trace,
+                    stage.id,
+                    &(stage.id + 1).to_string(),
+                    args.explain,
                 )?;
                 if let Some(path) = &path {
                     let hop = &path[stage.id];

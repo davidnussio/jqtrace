@@ -1,6 +1,7 @@
 use crate::{
     diagnostics::{diagnose, Check},
-    Error, Link, Options, Stage, Trace, TraceEvent,
+    planner::{Layout, Probe, Scope},
+    Error, Link, Nested, Options, Trace, TraceEvent,
 };
 use jaq_json::{write, Val};
 use serde_json::Value;
@@ -40,36 +41,76 @@ fn encode(value: &Val, remaining: &mut usize) -> Result<Option<Value>, Error> {
         })
 }
 
-pub(crate) struct Collector {
+#[derive(Default)]
+struct Frame {
     trace: Trace,
+    entries: Vec<Link>,
+    samples: Vec<Value>,
+    checks: Vec<Option<Check>>,
+}
+impl Frame {
+    fn observe(&mut self, id: usize, value: &Val) {
+        if let Some(stage) = self.trace.stages.get_mut(id) {
+            stage.inputs += 1;
+            if let Some(check) = &mut self.checks[id] {
+                check.observe(value);
+            }
+        }
+    }
+    fn finish(mut self) -> Trace {
+        for stage in &self.trace.stages {
+            if let Some(d) = diagnose(stage, self.checks[stage.id].as_ref()) {
+                self.trace.diagnostics.push(d);
+            }
+        }
+        self.trace.nested.reverse();
+        self.trace
+    }
+}
+
+pub(crate) struct Collector {
+    frames: Vec<Frame>,
     options: Options,
     remaining_samples: usize,
     remaining_output: usize,
-    checks: Vec<Option<Check>>,
     emissions: usize,
 }
 impl Collector {
-    pub fn new(stages: Vec<Stage>, checks: Vec<Option<Check>>, options: Options) -> Self {
+    pub fn new(layout: &Layout, options: Options) -> Self {
+        let mut frames: Vec<_> = layout
+            .scopes
+            .iter()
+            .map(|Scope { stages, checks, .. }| Frame {
+                trace: Trace {
+                    stages: stages.clone(),
+                    ..Default::default()
+                },
+                checks: checks.clone(),
+                ..Default::default()
+            })
+            .collect();
+        if frames.is_empty() {
+            frames.push(Frame::default());
+        } // Uninstrumented baseline
         Self {
-            trace: Trace {
-                stages,
-                diagnostics: vec![],
-                events: vec![],
-                output: vec![],
-            },
+            frames,
             options,
-            checks,
             remaining_samples: options.sample_bytes,
             remaining_output: options.output_bytes,
             emissions: 0,
         }
     }
-    pub fn observe(&mut self, id: usize, value: &Val) {
-        if let Some(Some(check)) = self.checks.get_mut(id) {
-            check.observe(value);
-        }
+    pub fn start(&mut self, value: &Val) {
+        self.frames[0].observe(0, value);
     }
-    pub fn emit(&mut self, id: usize, value: &Val) -> Result<(), Error> {
+    fn sample(&mut self, index: usize, value: &Val) -> Option<Value> {
+        if index >= self.options.samples || self.remaining_samples == 0 {
+            return None;
+        }
+        // Non-JSON intermediate values must not change filter success.
+        encode(value, &mut self.remaining_samples).ok().flatten()
+    }
+    pub fn emit(&mut self, layout: &Layout, probe: usize, value: &Val) -> Result<(), Error> {
         if self.emissions >= self.options.max_events {
             return Err(Error::Limit {
                 resource: "events",
@@ -77,33 +118,38 @@ impl Collector {
             });
         }
         self.emissions += 1;
-        // jaq evaluates linear pipes depth first. All emissions for one input
-        // precede the next upstream emission, including fan-out and drops.
-        self.observe(id + 1, value);
-        let input = if id == 0 {
-            0
-        } else {
-            self.trace.stages[id - 1].outputs - 1
-        };
-        let stage = &mut self.trace.stages[id];
-        stage.outputs += 1;
-        if stage.outputs <= self.options.samples && self.remaining_samples > 0 {
-            // Intermediate values (e.g. infinity before tostring) may not be JSON.
-            // Sampling must never change whether the actual filter succeeds.
-            if let Ok(Some(value)) = encode(value, &mut self.remaining_samples) {
-                stage.links.push(Link {
-                    input,
-                    sample: Some(self.trace.events.len()),
+        // jaq evaluates pipes depth first. The current input is the most
+        // recently observed one in this scope, even when siblings drop it.
+        match layout.probes[probe] {
+            Probe::Enter(scope) => {
+                let (parent, stage, _) = layout.scopes[scope].parent.unwrap();
+                let input = self.frames[parent].trace.stages[stage].inputs - 1;
+                let payload = self.sample(self.frames[scope].entries.len(), value);
+                let frame = &mut self.frames[scope];
+                let sample = payload.map(|v| {
+                    frame.samples.push(v);
+                    frame.samples.len() - 1
                 });
-                self.trace.events.push(TraceEvent { stage: id, value });
-                return Ok(());
+                frame.entries.push(Link { input, sample });
+                frame.observe(0, value);
+            }
+            Probe::Emit(scope, id) => {
+                let payload = self.sample(self.frames[scope].trace.stages[id].outputs, value);
+                let frame = &mut self.frames[scope];
+                frame.observe(id + 1, value);
+                let stage = &mut frame.trace.stages[id];
+                let sample = payload.map(|value| {
+                    frame.trace.events.push(TraceEvent { stage: id, value });
+                    frame.trace.events.len() - 1
+                });
+                stage.outputs += 1;
+                stage.omitted += usize::from(sample.is_none());
+                stage.links.push(Link {
+                    input: stage.inputs - 1,
+                    sample,
+                });
             }
         }
-        stage.links.push(Link {
-            input,
-            sample: None,
-        });
-        stage.omitted += 1;
         Ok(())
     }
     pub fn output(&mut self, value: &Val) -> Result<(), Error> {
@@ -111,18 +157,22 @@ impl Collector {
             resource: "output bytes",
             limit: self.options.output_bytes,
         })?;
-        self.trace.output.push(value);
+        self.frames[0].trace.output.push(value);
         Ok(())
     }
-    pub fn finish(mut self) -> Trace {
-        let mut inputs = 1;
-        for stage in &mut self.trace.stages {
-            stage.inputs = inputs;
-            if let Some(d) = diagnose(stage, self.checks[stage.id].as_ref()) {
-                self.trace.diagnostics.push(d);
-            }
-            inputs = stage.outputs;
+    pub fn finish(mut self, layout: &Layout) -> Trace {
+        // Scopes are allocated parent first. Fold children back in reverse.
+        for i in (1..self.frames.len()).rev() {
+            let (parent, stage, kind) = layout.scopes[i].parent.unwrap();
+            let mut frame = self.frames.pop().unwrap();
+            self.frames[parent].trace.nested.push(Nested {
+                stage,
+                kind,
+                entries: std::mem::take(&mut frame.entries),
+                samples: std::mem::take(&mut frame.samples),
+                trace: frame.finish(),
+            });
         }
-        self.trace
+        self.frames.pop().unwrap().finish()
     }
 }

@@ -43,3 +43,13 @@ assert.equal(mismatch.diagnostics[0].suggestion.replacement, 'true');
 assert.equal(trace('select(.missing)', {}).diagnostics[0].code, 'JQT002');
 assert.equal(trace('empty', null).diagnostics[0].code, 'JQT003');
 console.log(cases.length, 'WASM fixtures, replay, lineage and diagnostics passed,', bytes.length, 'bytes');
+
+for (const [filter, input] of cases) {
+  const nested = trace(filter, input, {nested: true});
+  assert.deepEqual(nested.output, trace(filter, input, true).output, filter);
+}
+const inner = trace('map(select(.) | (.,.))', [0, false, 0], {nested:true}).nested[0];
+assert.equal(inner.trace.stages[0].inputs,3);
+assert.equal(createReplay(inner.trace).lineage(3)[0].input,2);
+assert.equal(createReplay(inner.trace).lineage(3)[1].value,0);
+assert.equal(trace('map(.)', [1]).nested, undefined);

@@ -7,6 +7,7 @@ self.onmessage = async ({ data: { filter, input } }) => {
     const trace = await createTracer(await response.arrayBuffer());
     self.postMessage(
       trace(filter, input, {
+        nested: true,
         samples: 100,
         sample_bytes: 1048576,
         max_events: 10000,

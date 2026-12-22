@@ -18,7 +18,7 @@
 <main class="wrap">
 <div class="tools">
   <label for="example">Example</label>
-  <select id="example"><option>Boolean mismatch</option><option>Active users</option><option>Order totals</option><option>Missing field</option><option>Paid items · 7 steps</option><option>Order summary · 6 steps</option></select>
+  <select id="example"><option>Boolean mismatch</option><option>Active users</option><option>Order totals</option><option>Missing field</option><option>Paid items · 7 steps</option><option>Order summary · 6 steps</option><option>Nested map</option><option>Nested mismatch</option></select>
   <button id="reset">Reset</button>
   <button class="primary" id="run"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 2v12l11-6z"/></svg>Run trace <kbd></kbd></button>
 </div>
@@ -37,7 +37,7 @@
     <span id="step" aria-live="polite"></span>
     <button id="back" aria-label="Previous stage" title="Previous stage (←)">←</button>
     <button id="next" aria-label="Next stage" title="Next stage (→)">→</button>
-  </div><div id="pipeline"></div></section>
+  </div><div id="scope"></div><div id="pipeline"></div><div id="enter"></div></section>
   <aside id="warning" hidden></aside>
   <section>
     <div class="bar"><h2><b>≡</b> Records</h2><span id="counts"></span></div>
@@ -46,7 +46,7 @@
     <div class="row labels"><span title="Input number">#</span><span>Input</span><span>Output</span></div>
     <div id="rows"></div><div id="pages"></div>
   </section>
-  <section><div class="bar"><h2><b>↳</b> Final output</h2><span id="total"></span><button id="copy">Copy</button></div>
+  <section><div class="bar"><h2><b>↳</b> <span id="outputTitle">Final output</span></h2><span id="total"></span><button id="copy">Copy</button></div>
     <div id="results"></div>
   </section>
 </div>

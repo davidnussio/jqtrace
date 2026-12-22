@@ -1,5 +1,5 @@
 import { orders, paidItems, summary } from "./orders.mjs";
-import { records, follow, splitSpan, sample } from "./model.mjs";
+import { entryValue, records, follow, splitSpan, sample } from "./model.mjs";
 
 const $ = (id) => document.getElementById(id);
 const users = {
@@ -29,10 +29,51 @@ const examples = [
   [".users[] | select(.enabled) | .name", users],
   [paidItems, orders],
   [summary, orders],
+  [
+    '.orders | map(select(.status == "paid") | .items[] | select(.qty > 0) | {sku, total: (.price * .qty)})',
+    orders,
+  ],
+  ['.users | map(select(.active == "true") | .name)', users],
 ];
 const pretty = (value) => JSON.stringify(value, null, 2);
 let report, rows, input, stage, path, worker, timer;
 let page = 0;
+const parents = [];
+function openScope(child) {
+  parents.push({ child, report, rows, path, stage: child.stage, page });
+  report = child.trace;
+  rows = report.stages.map(records);
+  path = [];
+}
+function leaveScope() {
+  // Return to the original parent selection. An aggregate array does not
+  // imply that an individual inner value survived the following pipeline.
+  ({ report, rows, path, stage, page } = parents.pop());
+  render();
+}
+function scopes() {
+  const bar = $("scope"),
+    enter = $("enter");
+  bar.replaceChildren();
+  enter.replaceChildren();
+  if (parents.length) {
+    const back = button("← Step out", leaveScope);
+    const entry = path[0] && parents.at(-1).child.entries[path[0].input];
+    bar.append(back, parents.map((p) => p.child.kind + " · step " + (p.stage + 1)).join(" / "));
+    if (entry) bar.append(node("span", "Parent input #" + (entry.input + 1)));
+  }
+  const child = report.nested?.find((c) => c.stage === stage);
+  if (child) {
+    const into = button("Step into " + child.kind + " ↓", () => {
+      openScope(child);
+      go(report.diagnostics[0]?.stage ?? 0);
+    });
+    const last = child.trace.stages.at(-1);
+    enter.append(into, child.entries.length + " in → " + last.outputs + " out");
+    if (child.trace.diagnostics.length)
+      enter.append(node("span", child.trace.diagnostics[0].code, "drop"));
+  }
+}
 const pageSize = 8;
 function node(tag, text = "", style = "") {
   const n = document.createElement(tag);
@@ -100,7 +141,8 @@ function recordPreview(value) {
   return `Array[${value.length}]  ${preview(value)}`;
 }
 function source(row) {
-  return stage === 0 ? input : sample(report, stage - 1, row.input);
+  if (stage !== 0) return sample(report, stage - 1, row.input);
+  return parents.length ? entryValue(parents.at(-1).child, row.input) : input;
 }
 function result(row) {
   return sample(report, stage, row.output);
@@ -130,9 +172,10 @@ function pipeline() {
     if (i && !compact) track.append(node("span", "→", "arrow"));
     const b = button("", () => go(i), stage === i);
     b.className = "stage";
+    const nested = report.nested?.find((n) => n.stage === i);
     b.append(
       node("small", (compact ? "" : "Step ") + String(i + 1).padStart(2, "0")),
-      node("code", s.expression),
+      node("code", s.expression + (nested ? " ↘" : "")),
       node("span", `${s.inputs} in → ${s.outputs} out`),
     );
     const lost = rows[i].filter((r) => r.output === null).length;
@@ -174,7 +217,10 @@ function diagnostic() {
   const replacement = d.suggestion.replacement;
   const fix = button("Apply fix ↗", () => {
     $("filter").value = before + replacement + after;
-    run(stage);
+    run(
+      stage,
+      parents.map((p) => p.stage),
+    );
   });
   fix.title = `Replace ${old} with ${replacement} and rerun`;
   text.append(node("div", `${old} → ${replacement}`));
@@ -267,12 +313,16 @@ function inspector() {
 }
 function output() {
   const last = rows.length - 1,
-    count = report.output.length;
+    count = report.stages[last].outputs;
+  const nested = parents.length > 0;
+  $("outputTitle").textContent = nested ? "Inner emissions" : "Final output";
+  $("copy").hidden = nested;
   $("total").textContent = `${count} result${count === 1 ? "" : "s"}`;
   $("copy").disabled = !count;
   $("copy").textContent = "Copy";
   $("results").replaceChildren(count ? "" : "∅ Empty stream");
-  report.output.slice(0, 16).forEach((value, i) => {
+  for (let i = 0; i < Math.min(16, count); i++) {
+    const value = sample(report, last, i);
     const b = button(
       preview(value),
       () =>
@@ -285,13 +335,14 @@ function output() {
     b.prepend(node("small", "#" + (i + 1)));
     b.title = `Trace result ${i + 1}`;
     $("results").append(b);
-  });
+  }
   if (count > 16) $("results").append(button(`+${count - 16} more in last step`, () => go(last)));
 }
 function render() {
   $("message").hidden = true;
   $("trace").hidden = false;
   paintFilter();
+  scopes();
   pipeline();
   diagnostic();
   inspector();
@@ -305,6 +356,7 @@ function stop() {
 }
 function clear(message) {
   stop();
+  parents.length = 0;
   report = null;
   path = [];
   $("trace").hidden = true;
@@ -312,7 +364,7 @@ function clear(message) {
   $("message").textContent = message;
   paintFilter();
 }
-function run(preferred) {
+function run(preferred, restore = []) {
   clear("Running trace…");
   const filter = $("filter").value,
     raw = $("input").value;
@@ -340,7 +392,13 @@ function run(preferred) {
     if (data.error) return clear(data.error);
     report = data;
     rows = data.stages.map(records);
-    go(preferred ?? data.diagnostics[0]?.stage ?? 0);
+    for (const id of restore) {
+      const child = report.nested?.find((n) => n.stage === id);
+      if (!child) break;
+      openScope(child);
+    }
+    const focus = report.nested?.find((c) => c.trace.diagnostics.length) ?? report.nested?.[0];
+    go(preferred ?? report.diagnostics[0]?.stage ?? focus?.stage ?? 0);
   };
   job.postMessage({ filter, input });
 }
@@ -412,6 +470,7 @@ document.addEventListener("keydown", (e) => {
     e.target.matches("textarea,select")
   )
     return;
+  if (e.key === "Escape" && parents.length) leaveScope();
   if (e.key === "ArrowLeft") $("back").click();
   if (e.key === "ArrowRight") $("next").click();
 });

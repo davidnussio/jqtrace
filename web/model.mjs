@@ -29,7 +29,13 @@ export function splitSpan(text, { start, end }) {
 }
 
 export function sample(report, stage, output) {
-  if (stage === report.stages.length - 1) return report.output[output];
+  if (stage === report.stages.length - 1 && report.output.length) return report.output[output];
   const { sample: index } = report.stages[stage].links[output];
   return index === null ? undefined : report.events[index].value;
+}
+
+// Missing payloads are different from samples containing JSON null.
+export function entryValue(scope, index) {
+  const item = scope.entries[index];
+  return item.sample === null ? undefined : scope.samples[item.sample];
 }

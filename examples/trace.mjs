@@ -5,9 +5,9 @@ export async function createTracer(bytes) {
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
   return (filter, input, settings = {}) => {
-    const { baseline = false, ...options } =
+    const { baseline = false, nested = false, ...options } =
       typeof settings === 'boolean' ? { baseline: settings } : settings;
-    const request = encoder.encode(JSON.stringify({ filter, input, baseline, options }));
+    const request = encoder.encode(JSON.stringify({ filter, input, baseline, nested, options }));
     const offset = prepare(request.length);
     new Uint8Array(memory.buffer, offset, request.length).set(request);
     const length = execute();
@@ -28,11 +28,11 @@ export function createReplay(report) {
     return stages[index];
   }
   function lineage(index) {
-    if (!Number.isInteger(index) || index < 0 || index >= output.length) return undefined;
+    if (!Number.isInteger(index) || index < 0 || index >= stages.at(-1).outputs) return undefined;
     const path = [];
     for (let id = stages.length - 1; id >= 0; id--) {
       const { input, sample } = stages[id].links[index];
-      const value = id === stages.length - 1 ? output[index] : events[sample]?.value;
+      const value = id === stages.length - 1 && output.length ? output[index] : events[sample]?.value;
       path.push({ stage: id, input, output: index, value });
       index = input;
     }

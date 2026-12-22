@@ -25,6 +25,8 @@ struct Request {
     options: Options,
     #[serde(default)]
     baseline: bool,
+    #[serde(default)]
+    nested: bool,
 }
 
 fn handle(request: Request) -> Result<Value, Error> {
@@ -32,7 +34,12 @@ fn handle(request: Request) -> Result<Value, Error> {
         return runtime::baseline(&request.filter, request.input)
             .map(|output| json!({"output":output}));
     }
-    let trace = Plan::compile(&request.filter)?.run(request.input, request.options)?;
+    let compile = if request.nested {
+        Plan::compile_nested
+    } else {
+        Plan::compile
+    };
+    let trace = compile(&request.filter)?.run(request.input, request.options)?;
     Ok(json!(trace))
 }
 

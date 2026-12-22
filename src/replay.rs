@@ -5,9 +5,9 @@ use serde_json::Value;
 /// One entry per stage output, even when its JSON payload was omitted.
 #[derive(Debug, Clone, Serialize)]
 pub struct Link {
-    /// Zero-based input ordinal for this invocation (0 at the first stage).
+    /// Zero-based input ordinal within the enclosing stream.
     pub input: usize,
-    /// Index into Trace.events when the emitted value was retained.
+    /// Index into Trace.events for stage outputs or Nested.samples for entries.
     pub sample: Option<usize>,
 }
 
@@ -74,7 +74,7 @@ impl Trace {
         let mut path = Vec::new();
         for stage in self.stages.get(..=stage)?.iter().rev() {
             let link = stage.links.get(output)?;
-            let value = if stage.id + 1 == self.stages.len() {
+            let value = if stage.id + 1 == self.stages.len() && !self.output.is_empty() {
                 self.output.get(output)
             } else {
                 link.sample

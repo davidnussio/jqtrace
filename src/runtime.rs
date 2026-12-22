@@ -1,4 +1,4 @@
-use crate::{collector::Collector, Error, Options, Stage, Trace};
+use crate::{collector::Collector, planner::Layout, Error, Options, Trace};
 use jaq_core::{
     data::HasLut,
     load::{Arena, File, Loader},
@@ -13,6 +13,7 @@ pub(crate) struct Engine;
 pub(crate) struct Session<'a> {
     lut: &'a Lut<Engine>,
     collector: &'a RefCell<Collector>,
+    layout: &'a Layout,
     failure: &'a RefCell<Option<Error>>,
 }
 impl DataT for Engine {
@@ -40,7 +41,10 @@ pub(crate) fn compile(code: &str, probe: Option<&'static str>) -> Result<Filter<
             unreachable!("planner emits integer IDs")
         };
         let session = ctx.data();
-        let result = session.collector.borrow_mut().emit(stage as usize, &value);
+        let result = session
+            .collector
+            .borrow_mut()
+            .emit(session.layout, stage as usize, &value);
         native::bome(match result {
             Ok(()) => Ok(value),
             Err(error) => {
@@ -79,23 +83,23 @@ pub(crate) fn compile(code: &str, probe: Option<&'static str>) -> Result<Filter<
 
 pub(crate) fn execute(
     filter: &Filter<Engine>,
-    stages: Vec<Stage>,
-    checks: Vec<Option<crate::diagnostics::Check>>,
+    layout: &Layout,
     input: Value,
     options: Options,
 ) -> Result<Trace, Error> {
-    let collector = RefCell::new(Collector::new(stages, checks, options));
+    let collector = RefCell::new(Collector::new(layout, options));
     let failure = RefCell::new(None);
     let session = Session {
         lut: &filter.lut,
         collector: &collector,
+        layout,
         failure: &failure,
     };
     let ctx = Ctx::<Engine>::new(session, Vars::new([]));
     let input = serde_json::from_value(input).map_err(|e| Error::Runtime {
         message: e.to_string(),
     })?;
-    collector.borrow_mut().observe(0, &input);
+    collector.borrow_mut().start(&input);
     for item in filter.id.run((ctx, input)).map(unwrap_valr) {
         if let Some(error) = failure.take() {
             return Err(error);
@@ -105,15 +109,17 @@ pub(crate) fn execute(
         })?;
         collector.borrow_mut().output(&value)?;
     }
-    Ok(collector.into_inner().finish())
+    if let Some(error) = failure.take() {
+        return Err(error);
+    }
+    Ok(collector.into_inner().finish(layout))
 }
 
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) fn baseline(code: &str, input: Value) -> Result<Vec<Value>, Error> {
     Ok(execute(
         &compile(code, None)?,
-        vec![],
-        vec![],
+        &Layout::default(),
         input,
         Options::default(),
     )?
