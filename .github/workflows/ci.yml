@@ -20,3 +20,4 @@ jobs:
       - run: node tests/jq.mjs
       - run: cargo build --locked --release --lib --target wasm32-unknown-unknown
       - run: node tests/wasm.mjs
+      - run: sh web/build.sh && node tests/web.mjs

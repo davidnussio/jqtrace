@@ -2,6 +2,24 @@
 
 Find the stage where a jq pipeline stops producing results. jqtrace runs the filter once using [jaq](https://github.com/01mf02/jaq) and records counts and optional samples at each top-level pipe.
 
+## Web debugger
+
+Build the WASM library as shown under [Browser and Node](#browser-and-node), then run:
+
+```sh
+sh web/build.sh
+node tests/web.mjs
+python3 -m http.server 4173 --directory target/web --bind 127.0.0.1
+```
+
+Open [jqtrace](http://127.0.0.1:4173/). Click **Apply fix** in the boolean mismatch example. Pick **"Max"** in the final output and use ← and → to follow the same emission across stages. Click Lin to see the path stop at the filter. For fan-out, the path follows the first emission until you select another. Edit the filter or input and press Ctrl/⌘ + Enter to run again.
+
+Try **Paid items · 7 steps** and compare results #1 and #3. Both are 48. At step 5, the first comes from two mice in A101 and the third from six pens in C303. The compact pipeline shows output ordinals along the selected path. **Clear path** resumes unrestricted navigation.
+
+In **Order summary · 6 steps**, step 2 passes one array through `map(select(...))`. The records view shows its length changing from three to two. Pipeline counts refer to stream values. Nested pipes inside a single stage are not independently traced.
+
+The static app runs jaq in a disposable Web Worker. Data stays in the browser. Use small, trusted inputs. Limits are 1 MiB combined source, 10,000 emissions, 100 samples per stage with a shared 1 MiB budget, 1 MiB final output and five seconds per run. These limits do not cap all WASM memory use. The browser uses JavaScript numbers. Large integers can lose precision, including when formatting input.
+
 ## CLI
 
 Build from the checkout with stable Rust. The CLI accepts one JSON document from a file or stdin.
