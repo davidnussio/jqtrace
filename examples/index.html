@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>jqtrace · WebAssembly smoke test</title>
+<h1>jqtrace</h1>
+<pre id="status">Loading…</pre>
+<script type="module">
+import { createTracer } from './trace.mjs';
+const status = document.querySelector('#status');
+try {
+  const wasm = await fetch('../target/wasm32-unknown-unknown/release/jqtrace.wasm');
+  const trace = await createTracer(await wasm.arrayBuffer());
+  const cases = await (await fetch('../tests/cases.json')).json();
+  for (const [filter, input, counts, output] of cases) {
+    const result = trace(filter, input);
+    if (JSON.stringify(result.output) !== JSON.stringify(output) ||
+        JSON.stringify(result.stages.map(s => s.outputs)) !== JSON.stringify(counts)) {
+      throw new Error(filter);
+    }
+  }
+  status.textContent = cases.length + ' WASM fixtures passed\n' +
+    JSON.stringify(trace(cases[0][0], cases[0][1]), null, 2);
+} catch (error) {
+  status.textContent = 'Failed: ' + error.message;
+}
+</script>

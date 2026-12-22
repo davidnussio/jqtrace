@@ -1,0 +1,14 @@
+[
+  [".users[] | select(.active) | .name", {"users":[{"name":"Ada","active":true},{"name":"Lin","active":false},{"name":"Max","active":true}]}, [3,2,2], ["Ada","Max"]],
+  [".[] | select(. == \"true\") | .", [true,false], [2,0,0], []],
+  ["split(\"|\") | .[]", "a|b", [1,2], ["a","b"]],
+  ["map(.items[] | .price) | add", [{"items":[{"price":2},{"price":4}]}], [1,1], [6]],
+  [".[] | (., . + 1) | . * 2", [1,3], [2,4,4], [2,4,6,8]],
+  ["null, false, empty | .", null, [2,2], [null,false]],
+  [".[] | {name, roles: [.roles[] | .name]}", [{"name":"Ada","roles":[{"name":"dev"}]}], [1,1], [{"name":"Ada","roles":["dev"]}]],
+  ["(if . then \"✓\" | . else empty end) | .", true, [1,1], ["✓"]],
+  ["(reduce .[] as $x (0; . + $x)) | .", [1,2], [1,1], [3]],
+  ["(try .x[] catch 42) | .", {}, [1,1], [42]],
+  ["(. as $x | $x) | .", 3, [1,1], [3]],
+  [".x |= . + 1 | .", {"x":1}, [1,1], [{"x":2}]]
+]
