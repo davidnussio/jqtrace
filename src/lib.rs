@@ -7,6 +7,10 @@
 //! ```
 #![deny(unsafe_code)]
 mod collector;
+mod diagnostics;
+mod replay;
+pub use diagnostics::{Diagnostic, Edit};
+pub use replay::{Hop, Link, Replay};
 mod parser;
 mod planner;
 mod runtime;
@@ -64,6 +68,7 @@ pub struct Trace {
     pub stages: Vec<Stage>,
     pub events: Vec<TraceEvent>,
     pub output: Vec<Value>,
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 /// A source range is a half-open UTF-8 byte interval, relative to the original filter.
@@ -76,6 +81,7 @@ pub struct Stage {
     pub inputs: usize,
     pub outputs: usize,
     pub omitted: usize,
+    pub links: Vec<Link>,
 }
 
 #[derive(Debug, Serialize)]

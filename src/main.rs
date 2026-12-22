@@ -36,14 +36,22 @@ struct Args {
     /// Maximum combined output payload in bytes.
     #[arg(long,default_value_t=Options::default().output_bytes)]
     output_bytes: usize,
-    /// Identify where the stream first becomes empty.
+    /// Inspect one recorded stage (one-based, text mode).
+    #[arg(long, conflicts_with = "lineage")]
+    step: Option<std::num::NonZeroUsize>,
+    /// Trace one final result through the pipeline (one-based, text mode).
+    #[arg(long)]
+    lineage: Option<std::num::NonZeroUsize>,
+    /// Explain empty streams and suggest evidence-based edits.
     #[arg(long)]
     explain: bool,
 }
 
 fn execute(args: &Args) -> Result<Trace, String> {
-    if args.explain && matches!(args.format, Format::Json) {
-        return Err("--explain requires text format".into());
+    if (args.explain || args.step.is_some() || args.lineage.is_some())
+        && matches!(args.format, Format::Json)
+    {
+        return Err("--explain, --step and --lineage require text format".into());
     }
     let plan = Plan::compile(&args.filter).map_err(|e| e.to_string())?;
     let input = match args.file.as_deref() {
@@ -78,12 +86,31 @@ fn render(args: &Args, trace: &Trace) -> io::Result<()> {
             writeln!(out)?;
         }
         Format::Text => {
+            let stages = match args.step {
+                Some(n) => {
+                    let stage = trace.stages.get(n.get() - 1).ok_or_else(|| {
+                        io::Error::other(format!(
+                            "stage {n} unavailable ({} stages)",
+                            trace.stages.len()
+                        ))
+                    })?;
+                    std::slice::from_ref(stage)
+                }
+                None => trace.stages.as_slice(),
+            };
+            let path = args
+                .lineage
+                .map(|n| {
+                    trace.lineage(n.get() - 1).ok_or_else(|| {
+                        io::Error::other(format!(
+                            "result {n} unavailable ({} results)",
+                            trace.output.len()
+                        ))
+                    })
+                })
+                .transpose()?;
             let mut log = io::stderr().lock();
-            let mut samples = vec![Vec::new(); trace.stages.len()];
-            for event in &trace.events {
-                samples[event.stage].push(&event.value);
-            }
-            for stage in &trace.stages {
+            for stage in stages {
                 writeln!(
                     log,
                     "{:02}  {} → {}  {}",
@@ -92,19 +119,38 @@ fn render(args: &Args, trace: &Trace) -> io::Result<()> {
                     stage.outputs,
                     stage.expression
                 )?;
-                if args.samples.unwrap_or(0) > 0 {
-                    for value in &samples[stage.id] {
-                        writeln!(log, "    {value}")?;
+                if let Some(path) = &path {
+                    let hop = &path[stage.id];
+                    write!(
+                        log,
+                        "    input #{} → output #{}",
+                        hop.input + 1,
+                        hop.output + 1
+                    )?;
+                    if args.samples.unwrap_or_default() > 0 {
+                        match hop.value {
+                            Some(value) => write!(log, "  {value}")?,
+                            None => write!(log, "  (not sampled)")?,
+                        }
+                    }
+                    writeln!(log)?;
+                } else if args.samples.unwrap_or(0) > 0 {
+                    for index in stage.links.iter().filter_map(|link| link.sample) {
+                        writeln!(log, "    {}", trace.events[index].value)?;
                     }
                     if stage.omitted > 0 {
                         writeln!(log, "    … {} omitted", stage.omitted)?;
                     }
                 }
-                if args.explain && stage.inputs > 0 && stage.outputs == 0 {
-                    writeln!(
-                        log,
-                        "    Stream became empty here. Inspect the input to this stage."
-                    )?;
+                if args.explain {
+                    for d in trace.diagnostics.iter().filter(|d| d.stage == stage.id) {
+                        writeln!(log, "    {}  {}", d.code, d.message)?;
+                        if let Some(edit) = &d.suggestion {
+                            let mut fixed = args.filter.clone();
+                            fixed.replace_range(edit.start..edit.end, &edit.replacement);
+                            writeln!(log, "    Try: {fixed}")?;
+                        }
+                    }
                 }
             }
             for value in &trace.output {

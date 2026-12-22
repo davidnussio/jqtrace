@@ -44,10 +44,34 @@ Ok::<(), jqtrace::Error>(())
 Reuse a compiled plan with different inputs. Each run owns its collector. For one-off queries, use `jqtrace::trace(filter, input)`. The typed result contains:
 
 - `stages` with original expression, half-open UTF-8 byte offsets, input/output counts and omitted sample count. Convert offsets to UTF-16 for VS Code.
-- `events` with sampled values in execution order and their stage IDs. These describe emissions, without ancestry or live suspension.
+- `events` with sampled values in execution order and their stage IDs. Each stage has a link per emission, even when samples are off.
 - `output` with the complete final stream, including explicit null and false values.
 
 Match on `Error::Syntax`, `Unsupported`, `Compile`, `Runtime` or `Limit`. Syntax offsets refer to the original filter.
+
+## Replay, diagnostics and lineage
+
+```sh
+echo '[{"ok":true}]' | jqtrace --explain --step 2 '.[] | select(.ok == "true")'
+echo '[1,false,1]' | jqtrace --lineage 2 --samples 3 '.[] | select(.) | .'
+```
+
+Use the built binary at `./target/release/jqtrace` or add it to PATH. Text inspection uses one-based stage and result numbers. It leaves the complete output stream on stdout. JSON, Rust and JavaScript use zero-based indices.
+
+```rust
+let trace = jqtrace::trace(".[] | select(.) | .", serde_json::json!([1,false,1]))?;
+let mut cursor = trace.replay().unwrap();
+cursor.forward(); // select(.)
+assert!(cursor.children(1).unwrap().is_empty());
+assert_eq!(trace.lineage(1).unwrap()[0].output, 2);
+cursor.seek(2);
+cursor.backward();
+Ok::<(), jqtrace::Error>(())
+```
+
+- Cursors borrow a completed trace. Invalid moves return None without moving. Use `ancestry(stage, output)` for intermediate results. In JavaScript, `createReplay(report)` exposes current, forward, backward, seek and lineage.
+- Each stage's links array maps an output ordinal to an input ordinal and an optional sample index in events. The first stage consumes one document. The pinned jaq interpreter evaluates the top-level pipeline depth first, so duplicate payloads, fan-out and dropped inputs retain distinct paths. Links cost O(max_events) space independently of sampling. No field-level ancestry inside nested filters is inferred.
+- Reports include diagnostics at the first stage that empties a nonempty stream. JQT001 suggests a UTF-8 byte-range edit for a direct select comparing an always-boolean field to the string "true" or "false". JQT002 identifies a field absent from every input object in a simple select. JQT003 reports an empty stream for other cases. Checks use all inputs and never apply an edit automatically. An empty stream can be intentional.
 
 ## Resource limits
 

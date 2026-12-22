@@ -5,6 +5,7 @@ use std::fmt::Write;
 /// A compiled pipeline. Each run creates a fresh collector and budgets.
 pub struct Plan {
     stages: Vec<Stage>,
+    checks: Vec<Option<crate::diagnostics::Check>>,
     filter: jaq_core::Filter<runtime::Engine>,
 }
 impl Plan {
@@ -33,12 +34,27 @@ impl Plan {
                 inputs: 0,
                 outputs: 0,
                 omitted: 0,
+                links: Vec::new(),
             });
         }
         let filter = runtime::compile(&code, Some(probe))?;
-        Ok(Self { stages, filter })
+        let checks = stages
+            .iter()
+            .map(crate::diagnostics::Check::parse)
+            .collect();
+        Ok(Self {
+            stages,
+            filter,
+            checks,
+        })
     }
     pub fn run(&self, input: Value, options: Options) -> Result<Trace, Error> {
-        runtime::execute(&self.filter, self.stages.clone(), input, options)
+        runtime::execute(
+            &self.filter,
+            self.stages.clone(),
+            self.checks.clone(),
+            input,
+            options,
+        )
     }
 }

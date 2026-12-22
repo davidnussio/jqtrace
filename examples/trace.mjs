@@ -16,3 +16,33 @@ export async function createTracer(bytes) {
     return JSON.parse(decoder.decode(result));
   };
 }
+
+// Inspect the completed JSON report without calling WASM again.
+export function createReplay(report) {
+  const { stages, events, output } = report;
+  if (!stages?.length) throw new TypeError('Expected a completed trace');
+  let position = 0;
+  function seek(index) {
+    if (!Number.isInteger(index) || !stages[index]) return undefined;
+    position = index;
+    return stages[index];
+  }
+  function lineage(index) {
+    if (!Number.isInteger(index) || index < 0 || index >= output.length) return undefined;
+    const path = [];
+    for (let id = stages.length - 1; id >= 0; id--) {
+      const { input, sample } = stages[id].links[index];
+      const value = id === stages.length - 1 ? output[index] : events[sample]?.value;
+      path.push({ stage: id, input, output: index, value });
+      index = input;
+    }
+    return path.reverse();
+  }
+  return {
+    current: () => stages[position],
+    forward: () => seek(position + 1),
+    backward: () => seek(position - 1),
+    seek,
+    lineage,
+  };
+}

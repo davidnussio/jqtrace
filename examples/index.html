@@ -1,10 +1,32 @@
 <!doctype html>
 <meta charset="utf-8">
-<title>jqtrace · WebAssembly smoke test</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>jqtrace · Replay</title>
+<style>
+  :root {color-scheme: light dark; font: 16px/1.6 system-ui}
+  body {max-width: 46rem; padding: 1rem; margin: auto}
+  button, select {font: inherit; padding: .25rem .6rem}
+  pre {white-space: pre-wrap; overflow-wrap: anywhere}
+  #stage {border-inline-start: .25rem solid #6695e8; padding-inline: 1rem}
+  #status {font-size: .85rem}
+</style>
 <h1>jqtrace</h1>
+<main hidden>
+  <pre id="filter"></pre>
+  <button id="prev">← Previous</button>
+  <button id="next">Next →</button>
+  <pre id="stage" aria-live="polite"></pre>
+  <p id="diagnostic"></p>
+  <button id="toggle"></button>
+  <section hidden>
+    <h2>Lineage</h2>
+    <label>Final result <select id="output"></select></label>
+    <pre id="path" aria-live="polite"></pre>
+  </section>
+</main>
 <pre id="status">Loading…</pre>
 <script type="module">
-import { createTracer } from './trace.mjs';
+import { createTracer, createReplay } from './trace.mjs';
 const status = document.querySelector('#status');
 try {
   const wasm = await fetch('../target/wasm32-unknown-unknown/release/jqtrace.wasm');
@@ -17,8 +39,52 @@ try {
       throw new Error(filter);
     }
   }
-  status.textContent = cases.length + ' WASM fixtures passed\n' +
-    JSON.stringify(trace(cases[0][0], cases[0][1]), null, 2);
+  const el = id => document.getElementById(id);
+  const users = cases[0][1];
+  const correct = '.users[] | select(.active == true) | .name';
+  const mismatch = correct.replace('== true', '== "true"');
+  const reports = [mismatch, correct].map(filter => trace(filter, users));
+  let mode = 0;
+  let cursor;
+  function showStage() {
+    const stage = cursor.current();
+    const report = reports[mode];
+    el('prev').disabled = stage.id === 0;
+    el('next').disabled = stage.id + 1 === report.stages.length;
+    const values = report.events.filter(e => e.stage === stage.id).map(e => JSON.stringify(e.value));
+    el('stage').textContent = [
+      'Stage ' + (stage.id + 1) + ' · ' + stage.expression,
+      stage.inputs + ' in → ' + stage.outputs + ' out',
+      ...values
+    ].join('\n');
+    const diagnostic = report.diagnostics.find(d => d.stage === stage.id);
+    el('diagnostic').textContent = diagnostic ? diagnostic.code + ' · ' + diagnostic.message : '';
+  }
+  function showPath() {
+    const path = cursor.lineage(el('output').selectedIndex);
+    el('path').textContent = path.map(h =>
+      reports[mode].stages[h.stage].expression + ' · input #' + (h.input + 1) +
+      ' → output #' + (h.output + 1) + '  ' + JSON.stringify(h.value)
+    ).join('\n');
+  }
+  function load() {
+    const report = reports[mode];
+    cursor = createReplay(report);
+    cursor.seek(1);
+    el('filter').textContent = [mismatch, correct][mode];
+    el('toggle').textContent = mode ? 'Restore string comparison' : 'Use boolean filter';
+    el('output').replaceChildren(...report.output.map(v => new Option(v)));
+    document.querySelector('section').hidden = !report.output.length;
+    if (report.output.length) showPath();
+    showStage();
+  }
+  el('prev').onclick = () => { cursor.backward(); showStage(); };
+  el('next').onclick = () => { cursor.forward(); showStage(); };
+  el('toggle').onclick = () => { mode = 1 - mode; load(); };
+  el('output').onchange = showPath;
+  load();
+  document.querySelector('main').hidden = false;
+  status.textContent = cases.length + ' WASM fixtures passed';
 } catch (error) {
   status.textContent = 'Failed: ' + error.message;
 }

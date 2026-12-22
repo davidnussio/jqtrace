@@ -80,10 +80,11 @@ pub(crate) fn compile(code: &str, probe: Option<&'static str>) -> Result<Filter<
 pub(crate) fn execute(
     filter: &Filter<Engine>,
     stages: Vec<Stage>,
+    checks: Vec<Option<crate::diagnostics::Check>>,
     input: Value,
     options: Options,
 ) -> Result<Trace, Error> {
-    let collector = RefCell::new(Collector::new(stages, options));
+    let collector = RefCell::new(Collector::new(stages, checks, options));
     let failure = RefCell::new(None);
     let session = Session {
         lut: &filter.lut,
@@ -94,6 +95,7 @@ pub(crate) fn execute(
     let input = serde_json::from_value(input).map_err(|e| Error::Runtime {
         message: e.to_string(),
     })?;
+    collector.borrow_mut().observe(0, &input);
     for item in filter.id.run((ctx, input)).map(unwrap_valr) {
         if let Some(error) = failure.take() {
             return Err(error);
@@ -108,5 +110,12 @@ pub(crate) fn execute(
 
 #[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) fn baseline(code: &str, input: Value) -> Result<Vec<Value>, Error> {
-    Ok(execute(&compile(code, None)?, vec![], input, Options::default())?.output)
+    Ok(execute(
+        &compile(code, None)?,
+        vec![],
+        vec![],
+        input,
+        Options::default(),
+    )?
+    .output)
 }

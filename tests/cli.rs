@@ -78,3 +78,23 @@ fn failures_have_no_partial_output() {
         assert!(String::from_utf8(out.stderr).unwrap().contains(reason));
     }
 }
+
+#[test]
+fn inspect_without_changing_stdout() {
+    let out = cli(&["--lineage", "2", ".[] | select(.) | ."], "[1,false,1]");
+    assert_eq!(out.stdout, b"1\n1\n");
+    assert!(String::from_utf8(out.stderr)
+        .unwrap()
+        .contains("input #3 → output #2"));
+    let out = cli(
+        &["--step", "2", "--explain", r#".[] | select(.ok == "true")"#],
+        r#"[{"ok":true}]"#,
+    );
+    let log = String::from_utf8(out.stderr).unwrap();
+    assert!(log.contains("JQT001") && log.contains("Try: .[] | select(.ok == true)"));
+    assert!(!log.lines().any(|line| line.starts_with("01  ")));
+    for flag in ["--lineage", "--step"] {
+        let out = cli(&[flag, "2", "."], "null");
+        assert!(!out.status.success() && out.stdout.is_empty());
+    }
+}
