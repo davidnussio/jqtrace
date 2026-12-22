@@ -17,13 +17,13 @@ assert.match(trace('. |', null).error, /parser/);
 assert.match(trace('error', 'failed').error, /failed/);
 assert.deepEqual(trace('.', '🚀'.repeat(40000)).output, ['🚀'.repeat(40000)]);
 assert.deepEqual(trace('empty', null).events, []);
-console.log(cases.length, 'WASM fixtures passed, zero imports,', bytes.length, 'bytes');
 
-// Characterize a runtime difference without making overflow a requirement.
-const input = 2147483647;
-const filter = '. | . + 1';
-const observed = trace(filter, input).output;
-assert.deepEqual(observed, trace(filter, input, true).output);
-if (observed[0] !== input + 1) {
-  console.warn('Known jaq wasm32 arithmetic divergence:', input, '+ 1 =', observed[0]);
-}
+
+const sampled = trace('.[]', [1, 2], { samples: 1 });
+assert.equal(sampled.stages[0].omitted, 1);
+assert.deepEqual(sampled.output, [1, 2]);
+assert.match(trace('.[]', [1, 2], { max_events: 1 }).error, /events limit/);
+assert.deepEqual(trace('. | . + 1', 2147483647).output, [2147483648]);
+assert.match(trace('now', null).error, /clock/);
+assert.deepEqual(trace('1 / 0 | tostring', null).output, ['Infinity']);
+console.log(cases.length, 'WASM fixtures passed, zero imports,', bytes.length, 'bytes');

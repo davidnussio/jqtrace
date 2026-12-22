@@ -1,6 +1,6 @@
 use serde_json::json;
 
-fn main() -> Result<(), String> {
+fn main() -> Result<(), jqtrace::Error> {
     let input = json!({"users":[
         {"name":"Ada","active":true},
         {"name":"Lin","active":false},
@@ -10,14 +10,9 @@ fn main() -> Result<(), String> {
         .nth(1)
         .unwrap_or_else(|| ".users[] | select(.active) | .name".into());
     let trace = jqtrace::trace(&filter, input)?;
-    for stage in trace["stages"].as_array().ok_or("missing stages")? {
-        println!(
-            "{} → {}  {}",
-            stage["inputs"],
-            stage["outputs"],
-            stage["expression"].as_str().unwrap_or_default()
-        );
+    for stage in trace.stages {
+        println!("{} → {}  {}", stage.inputs, stage.outputs, stage.expression);
     }
-    println!("{}", trace["output"]);
+    println!("{}", json!(trace.output));
     Ok(())
 }

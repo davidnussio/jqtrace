@@ -1,15 +1,21 @@
 [package]
 name = "jqtrace"
-version = "0.0.1"
+version = "0.1.0"
 edition = "2021"
 license = "MIT"
 publish = false
+description = "Inspect intermediate values and counts in jq pipelines with jaq"
+repository = "https://github.com/davidnussio/jqtrace"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-jaq-core = "=2.2.1"
-jaq-json = { version = "=1.1.3", features = ["serde_json"] }
-jaq-std = "=2.1.2"
+jaq-core = "=3.1.2"
+jaq-json = { version = "=2.0.3", features = ["serde"] }
+jaq-std = "=3.0.4"
 serde_json = { version = "1", features = ["preserve_order"] }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+clap = { version = "4", features = ["derive"] }

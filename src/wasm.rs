@@ -1,7 +1,10 @@
-#![allow(unsafe_code)] // Export names are fixed by the spike ABI.
-//! Minimal spike ABI. The host writes UTF-8 JSON, calls execute, then copies
-//! the response before calling prepare again. No WASI or JS glue required.
+#![allow(unsafe_code)] // The exported function names are part of the WASM ABI.
+//! The host writes a UTF-8 JSON request, calls execute, then copies the
+//! response before calling prepare again. Only the I/O buffer survives a run.
 use super::*;
+use serde_json::json;
+use std::cell::RefCell;
+
 thread_local! {
     static BUFFER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
@@ -14,23 +17,35 @@ pub extern "C" fn prepare(len: usize) -> *mut u8 {
     })
 }
 
+#[derive(Deserialize)]
+struct Request {
+    filter: String,
+    input: Value,
+    #[serde(default)]
+    options: Options,
+    #[serde(default)]
+    baseline: bool,
+}
+
+fn handle(request: Request) -> Result<Value, Error> {
+    if request.baseline {
+        return runtime::baseline(&request.filter, request.input)
+            .map(|output| json!({"output":output}));
+    }
+    let trace = Plan::compile(&request.filter)?.run(request.input, request.options)?;
+    Ok(json!(trace))
+}
+
 #[no_mangle]
 pub extern "C" fn execute() -> usize {
     BUFFER.with_borrow_mut(|b| {
-        let result = serde_json::from_slice::<Value>(b)
-            .map_err(|e| e.to_string())
-            .and_then(|mut request| {
-                let input = request.get_mut("input").ok_or("missing input")?.take();
-                let filter = request["filter"].as_str().ok_or("missing filter")?;
-                if request["baseline"] == true {
-                    return run(filter, input, false).map(|output| json!({"output":output}));
-                }
-                trace(filter, input)
-            });
-        *b = result
-            .unwrap_or_else(|error| json!({"error":error}))
-            .to_string()
-            .into_bytes();
+        let result = match serde_json::from_slice(b) {
+            Ok(request) => {
+                handle(request).unwrap_or_else(|e| json!({"error":e.to_string(),"detail":e}))
+            }
+            Err(e) => json!({"error":e.to_string(),"detail":{"kind":"request"}}),
+        };
+        *b = result.to_string().into_bytes();
         b.len()
     })
 }

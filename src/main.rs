@@ -1,0 +1,130 @@
+use clap::{Parser, ValueEnum};
+use jqtrace::{Options, Plan, Trace};
+use std::{
+    fs::File,
+    io::{self, BufReader, Write},
+    path::PathBuf,
+    process::ExitCode,
+};
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Format {
+    Text,
+    Json,
+}
+
+/// Inspect the stages of a jq filter on one JSON document using jaq.
+#[derive(Parser)]
+#[command(version, after_help = "Example: echo '[1,2]' | jqtrace '.[] | . + 1'")]
+struct Args {
+    /// Top-level pipeline. Quote it to protect it from the shell.
+    filter: String,
+    /// Input file (default: stdin).
+    file: Option<PathBuf>,
+    /// Text keeps results on stdout and stage counts on stderr.
+    #[arg(long, value_enum, default_value = "text")]
+    format: Format,
+    /// Show up to N values per stage (JSON report defaults to 20).
+    #[arg(long)]
+    samples: Option<usize>,
+    /// Total sample payload budget in bytes.
+    #[arg(long,default_value_t=Options::default().sample_bytes)]
+    sample_bytes: usize,
+    /// Maximum emissions across all stages.
+    #[arg(long,default_value_t=Options::default().max_events)]
+    max_events: usize,
+    /// Maximum combined output payload in bytes.
+    #[arg(long,default_value_t=Options::default().output_bytes)]
+    output_bytes: usize,
+    /// Identify where the stream first becomes empty.
+    #[arg(long)]
+    explain: bool,
+}
+
+fn execute(args: &Args) -> Result<Trace, String> {
+    if args.explain && matches!(args.format, Format::Json) {
+        return Err("--explain requires text format".into());
+    }
+    let plan = Plan::compile(&args.filter).map_err(|e| e.to_string())?;
+    let input = match args.file.as_deref() {
+        Some(path) if path != std::path::Path::new("-") => {
+            let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            serde_json::from_reader(BufReader::new(file))
+                .map_err(|e| format!("{}: {e}", path.display()))?
+        }
+        _ => serde_json::from_reader(io::stdin().lock()).map_err(|e| format!("stdin: {e}"))?,
+    };
+    let samples = args.samples.unwrap_or(match args.format {
+        Format::Json => Options::default().samples,
+        Format::Text => 0,
+    });
+    plan.run(
+        input,
+        Options {
+            samples,
+            sample_bytes: args.sample_bytes,
+            max_events: args.max_events,
+            output_bytes: args.output_bytes,
+        },
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn render(args: &Args, trace: &Trace) -> io::Result<()> {
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    match args.format {
+        Format::Json => {
+            serde_json::to_writer(&mut out, trace)?;
+            writeln!(out)?;
+        }
+        Format::Text => {
+            let mut log = io::stderr().lock();
+            let mut samples = vec![Vec::new(); trace.stages.len()];
+            for event in &trace.events {
+                samples[event.stage].push(&event.value);
+            }
+            for stage in &trace.stages {
+                writeln!(
+                    log,
+                    "{:02}  {} → {}  {}",
+                    stage.id + 1,
+                    stage.inputs,
+                    stage.outputs,
+                    stage.expression
+                )?;
+                if args.samples.unwrap_or(0) > 0 {
+                    for value in &samples[stage.id] {
+                        writeln!(log, "    {value}")?;
+                    }
+                    if stage.omitted > 0 {
+                        writeln!(log, "    … {} omitted", stage.omitted)?;
+                    }
+                }
+                if args.explain && stage.inputs > 0 && stage.outputs == 0 {
+                    writeln!(
+                        log,
+                        "    Stream became empty here. Inspect the input to this stage."
+                    )?;
+                }
+            }
+            for value in &trace.output {
+                writeln!(out, "{value}")?;
+            }
+        }
+    }
+    out.flush()
+}
+
+fn main() -> ExitCode {
+    let args = Args::parse();
+    let result = execute(&args).and_then(|trace| match render(&args, &trace) {
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        r => r.map_err(|e| format!("writing trace: {e}")),
+    });
+    if let Err(error) = result {
+        eprintln!("jqtrace: {error}");
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}

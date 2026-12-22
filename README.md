@@ -1,64 +1,98 @@
 # jqtrace
 
-See where values disappear in a jq pipeline. This experimental Rust library runs a filter once with [jaq](https://github.com/01mf02/jaq) and records each top-level stage's output in execution order.
+Find the stage where a jq pipeline stops producing results. jqtrace runs the filter once using [jaq](https://github.com/01mf02/jaq) and records counts and optional samples at each top-level pipe.
 
-**M0 technical spike.** Use small, trusted, deterministic examples only. The collector retains every emitted value. There is no timeout, resource budget or cancellation yet.
+## CLI
 
-## Try it
-
-From the repository root with stable Rust, run the same three-user example twice.
+Build from the checkout with stable Rust. The CLI accepts one JSON document from a file or stdin.
 
 ```sh
-cargo run --locked --example trace -- '.users[] | select(.active == "true") | .name'
-cargo run --locked --example trace -- '.users[] | select(.active == true) | .name'
+cargo build --release --locked
+echo '[{"name":"Ada","active":true},{"name":"Lin","active":false}]' |
+  ./target/release/jqtrace --explain '.[] | select(.active == "true") | .name'
 ```
-
-The first comparison is against a string. The second matches the boolean field.
 
 ```text
-1 → 3  .users[]
-3 → 0  select(.active == "true")
-0 → 0  .name
-[]
-
-1 → 3  .users[]
-3 → 2  select(.active == true)
-2 → 2  .name
-["Ada","Max"]
+01  1 → 2  .[]
+02  2 → 0  select(.active == "true")
+    Stream became empty here. Inspect the input to this stage.
+03  0 → 0  .name
 ```
 
-## Reproduce the spike
+Replace the string `"true"` with the boolean `true` to get `"Ada"`. Text mode writes one compact JSON result per line to stdout and the trace to stderr. An empty stream produces no stdout. Use `--samples 2` to inspect intermediate values. These may contain sensitive data.
 
 ```sh
-cargo test --locked
-cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-node tests/jq.mjs   # optional, requires jq on PATH
+./target/release/jqtrace --samples 2 '.users[] | select(.active) | .name' users.json
+echo '[1,2,3]' | ./target/release/jqtrace --format json '.[] | . * 2'
+```
 
+JSON mode writes one complete report. Stage IDs are zero-based and the human-readable rows are numbered from one. Errors go to stderr. Exit codes are 0 for success, 1 for input or execution failures and 2 for CLI usage errors detected by Clap. Results are buffered until the run succeeds.
+
+## Rust API
+
+```rust
+use jqtrace::{Options, Plan};
+use serde_json::json;
+
+let plan = Plan::compile(".[] | select(.active) | .name")?;
+let result = plan.run(json!([{"name":"Ada", "active":true}]), Options::default())?;
+assert_eq!(result.output, vec![json!("Ada")]);
+assert_eq!(result.stages[1].outputs, 1);
+Ok::<(), jqtrace::Error>(())
+```
+
+Reuse a compiled plan with different inputs. Each run owns its collector. For one-off queries, use `jqtrace::trace(filter, input)`. The typed result contains:
+
+- `stages` with original expression, half-open UTF-8 byte offsets, input/output counts and omitted sample count. Convert offsets to UTF-16 for VS Code.
+- `events` with sampled values in execution order and their stage IDs. These describe emissions, without ancestry or live suspension.
+- `output` with the complete final stream, including explicit null and false values.
+
+Match on `Error::Syntax`, `Unsupported`, `Compile`, `Runtime` or `Limit`. Syntax offsets refer to the original filter.
+
+## Resource limits
+
+| Options field | CLI flag | Default | On exhaustion |
+| --- | --- | ---: | --- |
+| samples | --samples | 20 per stage, 0 in CLI text | Keep counting |
+| sample_bytes | --sample-bytes | 1 MiB | Skip samples that do not fit |
+| max_events | --max-events | 100,000 | Stop with a limit error |
+| output_bytes | --output-bytes | 8 MiB | Stop with a limit error |
+
+Samples are drawn from the first N emissions of each stage. Unsupported intermediate JSON values are omitted. Byte budgets cover compact JSON payloads, excluding metadata and allocation overhead. They do not bound input size, interpreter memory or CPU time. A non-emitting infinite filter can still hang. Run trusted filters only and isolate interactive workloads in a disposable worker or process.
+
+## Browser and Node
+
+```sh
 rustup target add wasm32-unknown-unknown
 cargo build --locked --lib --release --target wasm32-unknown-unknown
 node tests/wasm.mjs
+python3 -m http.server 8000 --bind 127.0.0.1
 ```
 
-For the browser check, serve the checkout locally with `python3 -m http.server 8000 --bind 127.0.0.1` and open [the test page](http://127.0.0.1:8000/examples/). It runs the shared fixtures and displays a trace. The JS adapter uses the standard WebAssembly API with a UTF-8 JSON buffer. The ABI is experimental.
+Open the [browser smoke test](http://127.0.0.1:8000/examples/). The [adapter](examples/trace.mjs) accepts WASM bytes, uses no host imports and executes synchronously.
 
-## Results and decisions
+```js
+const trace = await createTracer(bytes)
+const result = trace('.[] | . + 1', [2147483647], { samples: 1 })
+if (result.error) throw new Error(result.error)
+console.log(result.output) // [2147483648]
+```
 
-| Question | Evidence | Decision |
-| --- | --- | --- |
-| Can we locate pipeline stages? | jaq-core 2.2.1 validates the complete term and each stage. Lexer tokens retain original slices for strings, nested blocks and comments between tokens. | Use half-open UTF-8 byte offsets. Convert to UTF-16 for editor integrations. Nested pipes remain opaque. |
-| Can we observe values in one evaluation? | A native identity filter after each stage records ordered emissions. The 12 [fixtures](tests/cases.json) match uninstrumented jaq and expected output on native and WASM. Official jq 1.7.1 also matched those outputs. | Keep the probe for linear pipelines. Counts describe streams, not individual value ancestry. |
-| Does the same code run in a browser? | The wasm32 release module has zero imports. Tested in Node and headless Chrome on macOS. | Proceed with a worker prototype after addressing numeric fidelity and resource limits. |
+## Compatibility
 
-### Known divergence
+- jaq 3 supplies run-scoped data and jaq-json 2 promotes overflowing integers to big integers. The native and WASM suites check both signed 32-bit boundaries and multiplication. JavaScript numbers still lose precision outside the safe integer range. The JSON interface does not guarantee arbitrary precision.
+- The lexer groups quoted strings and nested blocks. Each top-level stage is parsed and instrumented with an identity observer. Group scope and control-flow constructs such as `as`, `if` and `reduce` in parentheses. Nested pipelines are opaque. The name `__jqtrace_emit` is reserved.
+- The runtime is jaq. Official jq is an optional comparison tool. The WASM target lacks a system clock, so `now` reports an execution error. The API and report format are experimental.
 
-For input `2147483647` and filter `. | . + 1`, 64-bit native jaq returned `2147483648`. Release wasm32 returned `-2147483648` **with and without probes**. The jaq-json 1.1.3 integer representation uses `isize`. See [native check](tests/native.rs) and [WASM comparison](tests/wasm.mjs). Evaluate a fixed-width value representation or another runtime before promising cross-platform parity. JavaScript number precision is a separate constraint.
+## Development
 
-### Scope
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+node tests/jq.mjs # requires jq on PATH
+```
 
-- One JSON input. The first stage receives one value. Subsequent input counts are upstream emission counts. An empty stream, null and false are distinct.
-- The planner rejects ungrouped scope and control-flow constructs such as `as`, `if` and `reduce`. Parenthesized expressions can be observed as one stage. The probe name is reserved.
-- Errors discard partial traces. Diagnostics refer to the instrumented program after rewriting. The thread-local collector supports one synchronous trace per thread.
-- No live breakpoints, debugger UI, native jq tracing backend or published package. The jq executable is only an optional test oracle.
+The [shared cases](tests/cases.json) compare expected outputs and stage counts with instrumented execution. Native Rust and Node also compare the original jaq filter against the traced one. The official jq check compares final values only.
 
 MIT · [License](LICENSE)
