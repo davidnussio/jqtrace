@@ -108,7 +108,7 @@ select {
 button:hover:enabled,
 select:hover {
   border-color: #758399;
-  background: #282f3c;
+  background-color: #282f3c;
 }
 button:disabled {
   opacity: 0.43;
@@ -133,7 +133,18 @@ footer,
 }
 select {
   height: 38px;
-  padding-right: 25px;
+  appearance: none;
+  padding-right: 36px;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: right 17px center, right 12px center;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+}
+@media (forced-colors: active) {
+  select {
+    appearance: auto;
+    background-image: none;
+  }
 }
 #run {
   margin-left: auto;
@@ -463,7 +474,7 @@ footer {
   }
   select {
     flex: 1;
-    padding: 0 5px;
+    padding: 0 32px 0 8px;
   }
   aside {
     align-items: start;
