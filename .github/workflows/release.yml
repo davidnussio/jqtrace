@@ -1,5 +1,6 @@
 name: Release
-# Pushing a version tag builds the binaries and opens a draft release.
+# Pushing a version tag builds the binaries, signs the macOS ones and opens a
+# draft release.
 # Nothing is public until the draft is published by hand.
 on:
   push:
@@ -34,6 +35,16 @@ jobs:
           rustup target add "$TARGET"
       - run: cargo test --locked
       - run: cargo build --locked --release --bin jqtrace --target "$TARGET"
+      - name: Sign and notarize (macOS)
+        if: runner.os == 'macOS'
+        env:
+          SIGNING_IDENTITY: "Developer ID Application: dambox Sagl (CLFTJ6F63K)"
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: .github/scripts/sign-macos.sh "target/$TARGET/release/jqtrace"
       - name: Package
         run: |
           name="jqtrace-$TARGET"
